@@ -1,0 +1,32 @@
+# Xcode
+DerivedData/
+.DerivedData/
+build/
+*.pbxuser
+!default.pbxuser
+*.mode1v3
+!default.mode1v3
+*.mode2v3
+!default.mode2v3
+*.perspectivev3
+!default.perspectivev3
+xcuserdata/
+*.xccheckout
+*.moved-aside
+*.xcuserstate
+
+# Swift Package Manager
+.build/
+Package.resolved
+
+# App artifacts
+Release/
+*.app
+*.dmg
+*.zip
+
+# Local tooling
+.iconwork/
+
+# macOS
+.DS_Store
