@@ -47,7 +47,7 @@ It does not:
 
 ## Installation
 
-1. Go to the [Releases](../../releases) page and download the latest `Close2Quit.dmg`.
+1. Go to the [Releases](https://github.com/ismailhrifat/Close2Quit.git/releases) page and download the latest `Close2Quit.dmg`.
 2. Open the DMG.
 3. Drag the `Close2Quit.app` icon into your Applications folder.
 
