@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import IOKit
 
 @MainActor
 final class AccessibilityMonitor {
@@ -10,12 +11,20 @@ final class AccessibilityMonitor {
         var watchedWindowHashes: Set<Int> = []
         var lastNormalWindowCount: Int = 0
         var refreshWorkItem: DispatchWorkItem?
+        var terminateWorkItem: DispatchWorkItem?
     }
 
     private var settings: AppSettings = .default
     private var permissionGranted = false
     private var observedApplications: [pid_t: ObservedApplication] = [:]
     private let ownBundleID = Bundle.main.bundleIdentifier
+    private var sleepSuppressionActive = false
+    private var wakeRefreshWorkItem: DispatchWorkItem?
+    private var idleRecoveryWorkItem: DispatchWorkItem?
+    private let wakeRefreshDelay: TimeInterval = 8
+    private let terminationGracePeriod: TimeInterval = 1.5
+    private let idleSuppressionThreshold: TimeInterval = 30
+    private let idleRecoveryDelay: TimeInterval = 5
 
     init() {
         let center = NSWorkspace.shared.notificationCenter
@@ -29,6 +38,56 @@ final class AccessibilityMonitor {
             self,
             selector: #selector(applicationTerminated(_:)),
             name: NSWorkspace.didTerminateApplicationNotification,
+            object: nil
+        )
+        center.addObserver(
+            self,
+            selector: #selector(workspaceWillSleep(_:)),
+            name: NSWorkspace.willSleepNotification,
+            object: nil
+        )
+        center.addObserver(
+            self,
+            selector: #selector(workspaceDidWake(_:)),
+            name: NSWorkspace.didWakeNotification,
+            object: nil
+        )
+        center.addObserver(
+            self,
+            selector: #selector(workspaceWillSleep(_:)),
+            name: NSWorkspace.screensDidSleepNotification,
+            object: nil
+        )
+        center.addObserver(
+            self,
+            selector: #selector(workspaceDidWake(_:)),
+            name: NSWorkspace.screensDidWakeNotification,
+            object: nil
+        )
+
+        let distributedCenter = DistributedNotificationCenter.default()
+        distributedCenter.addObserver(
+            self,
+            selector: #selector(workspaceWillSleep(_:)),
+            name: Notification.Name("com.apple.screenIsLocked"),
+            object: nil
+        )
+        distributedCenter.addObserver(
+            self,
+            selector: #selector(workspaceDidWake(_:)),
+            name: Notification.Name("com.apple.screenIsUnlocked"),
+            object: nil
+        )
+        distributedCenter.addObserver(
+            self,
+            selector: #selector(workspaceWillSleep(_:)),
+            name: Notification.Name("com.apple.screensaver.didstart"),
+            object: nil
+        )
+        distributedCenter.addObserver(
+            self,
+            selector: #selector(workspaceDidWake(_:)),
+            name: Notification.Name("com.apple.screensaver.didstop"),
             object: nil
         )
     }
@@ -60,6 +119,20 @@ final class AccessibilityMonitor {
         }
 
         detach(app.processIdentifier)
+    }
+
+    @objc private func workspaceWillSleep(_ notification: Notification) {
+        beginSleepSuppression()
+    }
+
+    @objc private func workspaceDidWake(_ notification: Notification) {
+        guard permissionGranted, settings.isMonitoringEnabled else {
+            endSleepSuppression()
+            return
+        }
+
+        beginSleepSuppression()
+        scheduleWakeRefresh()
     }
 
     private func refreshObservedApplications() {
@@ -104,8 +177,6 @@ final class AccessibilityMonitor {
             kAXWindowCreatedNotification as String,
             kAXMainWindowChangedNotification as String,
             kAXFocusedWindowChangedNotification as String,
-            kAXApplicationHiddenNotification as String,
-            kAXApplicationShownNotification as String,
         ]
 
         for notification in applicationNotifications {
@@ -136,6 +207,7 @@ final class AccessibilityMonitor {
         }
 
         observed.refreshWorkItem?.cancel()
+        observed.terminateWorkItem?.cancel()
         CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observed.observer), .defaultMode)
     }
 
@@ -186,8 +258,22 @@ final class AccessibilityMonitor {
             return
         }
 
+        if isSleepSuppressed {
+            cancelPendingTermination(for: pid, observed: &observed)
+            observed.refreshWorkItem = nil
+            observedApplications[pid] = observed
+            return
+        }
+
         guard isEligible(observed.app) else {
             detach(pid)
+            return
+        }
+
+        if observed.app.isHidden {
+            cancelPendingTermination(for: pid, observed: &observed)
+            observed.refreshWorkItem = nil
+            observedApplications[pid] = observed
             return
         }
 
@@ -197,11 +283,157 @@ final class AccessibilityMonitor {
         let previousCount = observed.lastNormalWindowCount
         observed.lastNormalWindowCount = newCount
         observed.refreshWorkItem = nil
+
+        if newCount > 0 {
+            cancelPendingTermination(for: pid, observed: &observed)
+        } else if previousCount == 1, newCount == 0 {
+            scheduleTerminationCheck(for: pid, observed: &observed)
+        }
+
+        observedApplications[pid] = observed
+    }
+
+    private var isSleepSuppressed: Bool {
+        sleepSuppressionActive
+    }
+
+    private func beginSleepSuppression() {
+        sleepSuppressionActive = true
+        wakeRefreshWorkItem?.cancel()
+        wakeRefreshWorkItem = nil
+        idleRecoveryWorkItem?.cancel()
+        idleRecoveryWorkItem = nil
+
+        for pid in observedApplications.keys {
+            guard var observed = observedApplications[pid] else {
+                continue
+            }
+
+            observed.refreshWorkItem?.cancel()
+            observed.refreshWorkItem = nil
+            observed.terminateWorkItem?.cancel()
+            observed.terminateWorkItem = nil
+            observedApplications[pid] = observed
+        }
+    }
+
+    private func scheduleWakeRefresh() {
+        wakeRefreshWorkItem?.cancel()
+
+        let workItem = DispatchWorkItem { [weak self] in
+            self?.refreshWindowBaselinesAfterWake()
+        }
+
+        wakeRefreshWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + wakeRefreshDelay, execute: workItem)
+    }
+
+    private func refreshWindowBaselinesAfterWake() {
+        wakeRefreshWorkItem = nil
+
+        guard permissionGranted, settings.isMonitoringEnabled else {
+            endSleepSuppression()
+            return
+        }
+
+        refreshObservedApplications()
+
+        for pid in observedApplications.keys {
+            guard var observed = observedApplications[pid] else {
+                continue
+            }
+
+            refreshDestroyedWindowNotifications(for: &observed)
+            observed.lastNormalWindowCount = normalWindowCount(for: observed.axApplication)
+            observed.refreshWorkItem = nil
+            observed.terminateWorkItem?.cancel()
+            observed.terminateWorkItem = nil
+            observedApplications[pid] = observed
+        }
+
+        endSleepSuppression()
+    }
+
+    private func endSleepSuppression() {
+        sleepSuppressionActive = false
+        idleRecoveryWorkItem?.cancel()
+        idleRecoveryWorkItem = nil
+    }
+
+    private func scheduleTerminationCheck(for pid: pid_t, observed: inout ObservedApplication) {
+        observed.terminateWorkItem?.cancel()
+
+        let workItem = DispatchWorkItem { [weak self] in
+            self?.performTerminationCheck(for: pid)
+        }
+
+        observed.terminateWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + terminationGracePeriod, execute: workItem)
+    }
+
+    private func cancelPendingTermination(for pid: pid_t, observed: inout ObservedApplication) {
+        observed.terminateWorkItem?.cancel()
+        observed.terminateWorkItem = nil
+        observedApplications[pid] = observed
+    }
+
+    private func performTerminationCheck(for pid: pid_t) {
+        guard var observed = observedApplications[pid] else {
+            return
+        }
+
+        observed.terminateWorkItem = nil
+
+        guard !isSleepSuppressed,
+              isEligible(observed.app),
+              !observed.app.isHidden else {
+            observedApplications[pid] = observed
+            return
+        }
+
+        let currentCount = normalWindowCount(for: observed.axApplication)
+        observed.lastNormalWindowCount = currentCount
         observedApplications[pid] = observed
 
-        if previousCount == 1, newCount == 0 {
+        if currentCount == 0 {
+            if isSystemIdleSuppressed {
+                beginSleepSuppression()
+                scheduleIdleRecoveryRefresh()
+                return
+            }
+
             observed.app.terminate()
         }
+    }
+
+    private var isSystemIdleSuppressed: Bool {
+        guard let idleTime = systemIdleTime() else {
+            return false
+        }
+
+        return idleTime >= idleSuppressionThreshold
+    }
+
+    private func scheduleIdleRecoveryRefresh() {
+        idleRecoveryWorkItem?.cancel()
+
+        let workItem = DispatchWorkItem { [weak self] in
+            self?.refreshWindowBaselinesAfterIdle()
+        }
+
+        idleRecoveryWorkItem = workItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + idleRecoveryDelay, execute: workItem)
+    }
+
+    private func refreshWindowBaselinesAfterIdle() {
+        idleRecoveryWorkItem = nil
+
+        if isSystemIdleSuppressed {
+            scheduleIdleRecoveryRefresh()
+            return
+        }
+
+        refreshWindowBaselinesAfterWake()
     }
 
     private func refreshDestroyedWindowNotifications(for observed: inout ObservedApplication) {
@@ -283,5 +515,38 @@ final class AccessibilityMonitor {
             return nil
         }
         return value
+    }
+
+    private func systemIdleTime() -> TimeInterval? {
+        var iterator: io_iterator_t = 0
+        let result = IOServiceGetMatchingServices(
+            kIOMainPortDefault,
+            IOServiceMatching("IOHIDSystem"),
+            &iterator
+        )
+
+        guard result == KERN_SUCCESS else {
+            return nil
+        }
+
+        defer { IOObjectRelease(iterator) }
+
+        let entry = IOIteratorNext(iterator)
+        guard entry != 0 else {
+            return nil
+        }
+
+        defer { IOObjectRelease(entry) }
+
+        guard let idleTime = IORegistryEntryCreateCFProperty(
+            entry,
+            "HIDIdleTime" as CFString,
+            kCFAllocatorDefault,
+            0
+        )?.takeRetainedValue() as? NSNumber else {
+            return nil
+        }
+
+        return idleTime.doubleValue / 1_000_000_000
     }
 }
