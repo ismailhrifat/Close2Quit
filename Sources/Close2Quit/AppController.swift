@@ -18,6 +18,10 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate, NS
     private var permissionPollTimer: Timer?
     private var suppressAutomaticDashboardPresentation = false
     private var hasEvaluatedInitialPresentation = false
+    // Holding an activity token stops macOS App Nap from throttling timers and
+    // Accessibility callbacks while the app sits in the menu bar. Without it,
+    // pending quits only run once the dashboard is brought to the front.
+    private var backgroundActivity: NSObjectProtocol?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         suppressAutomaticDashboardPresentation = wasLaunchedAtLogin()
@@ -27,6 +31,10 @@ final class AppController: NSObject, ObservableObject, NSApplicationDelegate, NS
         NSApp.appearance = NSAppearance(named: .darkAqua)
         NSApp.setActivationPolicy(.accessory)
         NSApp.disableRelaunchOnLogin()
+        backgroundActivity = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiatedAllowingIdleSystemSleep, .automaticTerminationDisabled, .suddenTerminationDisabled],
+            reason: "Monitor application windows for close events"
+        )
         configureBindings()
         reconcileLaunchAtLoginState()
         accessibilityPermission.refresh()

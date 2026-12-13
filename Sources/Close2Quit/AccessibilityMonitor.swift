@@ -25,6 +25,8 @@ final class AccessibilityMonitor {
     private let terminationGracePeriod: TimeInterval = 1.5
     private let idleSuppressionThreshold: TimeInterval = 30
     private let idleRecoveryDelay: TimeInterval = 5
+    private let pollInterval: TimeInterval = 1.5
+    private var pollTimer: Timer?
 
     init() {
         let center = NSWorkspace.shared.notificationCenter
@@ -92,6 +94,35 @@ final class AccessibilityMonitor {
         )
     }
 
+    /// Safety net: some apps (Electron/Chromium ones) post the window-destroyed
+    /// notification before their Accessibility window list has caught up, so the
+    /// one-shot refresh still sees the closed window and nothing ever re-checks.
+    /// Re-check every app that is known to have windows on a slow timer.
+    private func startPolling() {
+        guard pollTimer == nil else { return }
+
+        let timer = Timer(timeInterval: pollInterval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.pollObservedApplications()
+            }
+        }
+        timer.tolerance = 0.5
+        RunLoop.main.add(timer, forMode: .common)
+        pollTimer = timer
+    }
+
+    private func pollObservedApplications() {
+        guard permissionGranted, settings.isMonitoringEnabled, !isSleepSuppressed else {
+            return
+        }
+
+        for (pid, observed) in observedApplications where observed.lastNormalWindowCount > 0 {
+            if observed.refreshWorkItem == nil {
+                scheduleRefresh(for: pid, delay: 0)
+            }
+        }
+    }
+
     func update(settings: AppSettings, permissionGranted: Bool) {
         self.settings = settings
         self.permissionGranted = permissionGranted
@@ -102,6 +133,7 @@ final class AccessibilityMonitor {
         }
 
         refreshObservedApplications()
+        startPolling()
     }
 
     @objc private func applicationLaunched(_ notification: Notification) {
@@ -172,6 +204,7 @@ final class AccessibilityMonitor {
         }
 
         let axApplication = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(axApplication, 1.0)
         let refcon = UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque())
         let applicationNotifications = [
             kAXWindowCreatedNotification as String,
@@ -286,7 +319,7 @@ final class AccessibilityMonitor {
 
         if newCount > 0 {
             cancelPendingTermination(for: pid, observed: &observed)
-        } else if previousCount == 1, newCount == 0 {
+        } else if previousCount >= 1, newCount == 0 {
             scheduleTerminationCheck(for: pid, observed: &observed)
         }
 
