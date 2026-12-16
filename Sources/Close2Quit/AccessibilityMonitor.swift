@@ -10,6 +10,10 @@ final class AccessibilityMonitor {
         let observer: AXObserver
         var watchedWindowHashes: Set<Int> = []
         var lastNormalWindowCount: Int = 0
+        /// The normal windows seen at the last refresh that found any. Used to tell
+        /// a window that was really closed (its element dies) from one that only
+        /// left the current Space, e.g. when another app goes full screen.
+        var knownWindows: [AXUIElement] = []
         var refreshWorkItem: DispatchWorkItem?
         var terminateWorkItem: DispatchWorkItem?
     }
@@ -27,6 +31,8 @@ final class AccessibilityMonitor {
     private let idleRecoveryDelay: TimeInterval = 5
     private let pollInterval: TimeInterval = 1.5
     private var pollTimer: Timer?
+    private var lastSpaceChange: Date = .distantPast
+    private let spaceChangeGracePeriod: TimeInterval = 3
 
     init() {
         let center = NSWorkspace.shared.notificationCenter
@@ -92,6 +98,28 @@ final class AccessibilityMonitor {
             name: Notification.Name("com.apple.screensaver.didstop"),
             object: nil
         )
+
+        center.addObserver(
+            self,
+            selector: #selector(activeSpaceDidChange(_:)),
+            name: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil
+        )
+    }
+
+    /// Switching Spaces (entering or leaving full screen, changing desktops) makes
+    /// apps on other Spaces report zero windows. Drop any quit that is waiting and
+    /// re-read every app once things settle, so the counts match the new Space.
+    @objc private func activeSpaceDidChange(_ notification: Notification) {
+        lastSpaceChange = Date()
+
+        for pid in Array(observedApplications.keys) {
+            guard var observed = observedApplications[pid] else {
+                continue
+            }
+            cancelPendingTermination(for: pid, observed: &observed)
+            scheduleRefresh(for: pid, delay: 0.5)
+        }
     }
 
     /// Safety net: some apps (Electron/Chromium ones) post the window-destroyed
@@ -116,7 +144,8 @@ final class AccessibilityMonitor {
             return
         }
 
-        for (pid, observed) in observedApplications where observed.lastNormalWindowCount > 0 {
+        for (pid, observed) in observedApplications
+        where observed.lastNormalWindowCount > 0 || !observed.knownWindows.isEmpty {
             if observed.refreshWorkItem == nil {
                 scheduleRefresh(for: pid, delay: 0)
             }
@@ -222,7 +251,8 @@ final class AccessibilityMonitor {
             app: app,
             axApplication: axApplication,
             observer: observer,
-            lastNormalWindowCount: normalWindowCount(for: axApplication)
+            lastNormalWindowCount: normalWindowCount(for: axApplication),
+            knownWindows: normalWindows(for: axApplication)
         )
 
         scheduleRefresh(for: app.processIdentifier, delay: 0)
@@ -312,15 +342,22 @@ final class AccessibilityMonitor {
 
         refreshDestroyedWindowNotifications(for: &observed)
 
-        let newCount = normalWindowCount(for: observed.axApplication)
+        let windows = normalWindows(for: observed.axApplication)
+        let newCount = windows.count
         let previousCount = observed.lastNormalWindowCount
         observed.lastNormalWindowCount = newCount
         observed.refreshWorkItem = nil
 
         if newCount > 0 {
+            observed.knownWindows = windows
             cancelPendingTermination(for: pid, observed: &observed)
         } else if previousCount >= 1, newCount == 0 {
-            scheduleTerminationCheck(for: pid, observed: &observed)
+            if windowsLeftCurrentSpace(observed) {
+                cancelPendingTermination(for: pid, observed: &observed)
+            } else {
+                observed.knownWindows = []
+                scheduleTerminationCheck(for: pid, observed: &observed)
+            }
         }
 
         observedApplications[pid] = observed
@@ -377,7 +414,11 @@ final class AccessibilityMonitor {
             }
 
             refreshDestroyedWindowNotifications(for: &observed)
-            observed.lastNormalWindowCount = normalWindowCount(for: observed.axApplication)
+            let windows = normalWindows(for: observed.axApplication)
+            observed.lastNormalWindowCount = windows.count
+            if !windows.isEmpty {
+                observed.knownWindows = windows
+            }
             observed.refreshWorkItem = nil
             observed.terminateWorkItem?.cancel()
             observed.terminateWorkItem = nil
@@ -424,9 +465,18 @@ final class AccessibilityMonitor {
             return
         }
 
-        let currentCount = normalWindowCount(for: observed.axApplication)
+        let windows = normalWindows(for: observed.axApplication)
+        let currentCount = windows.count
         observed.lastNormalWindowCount = currentCount
+        if currentCount > 0 {
+            observed.knownWindows = windows
+        }
         observedApplications[pid] = observed
+
+        // A Space switch that started during the grace period also hides windows.
+        if currentCount == 0, Date().timeIntervalSince(lastSpaceChange) < spaceChangeGracePeriod {
+            return
+        }
 
         if currentCount == 0 {
             if isSystemIdleSuppressed {
@@ -492,9 +542,44 @@ final class AccessibilityMonitor {
     }
 
     private func normalWindowCount(for application: AXUIElement) -> Int {
-        copyWindows(from: application)
-            .filter(isNormalWindow(_:))
-            .count
+        normalWindows(for: application).count
+    }
+
+    private func normalWindows(for application: AXUIElement) -> [AXUIElement] {
+        copyWindows(from: application).filter(isNormalWindow(_:))
+    }
+
+    /// True when the app's windows still exist but are no longer on a Space being
+    /// shown, so the app must not be quit. A closed window's element is dead
+    /// (kAXErrorInvalidUIElement); a window on another Space stays alive.
+    private func windowsLeftCurrentSpace(_ observed: ObservedApplication) -> Bool {
+        let alive = observed.knownWindows.filter(isElementAlive(_:))
+        guard !alive.isEmpty else {
+            return false
+        }
+
+        if Date().timeIntervalSince(lastSpaceChange) < spaceChangeGracePeriod {
+            return true
+        }
+
+        // Without a recent Space switch, a live window can also be one the app
+        // only hid on close. Ask the window server which Space it is on.
+        guard let visibleSpaces = SpaceInspector.visibleSpaceIDs() else {
+            return false
+        }
+
+        return alive.contains { window in
+            guard let spaces = SpaceInspector.spaceIDs(of: window) else {
+                return false
+            }
+            return !spaces.isEmpty && spaces.isDisjoint(with: visibleSpaces)
+        }
+    }
+
+    private func isElementAlive(_ element: AXUIElement) -> Bool {
+        var value: CFTypeRef?
+        let result = AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &value)
+        return result != .invalidUIElement
     }
 
     private func copyWindows(from application: AXUIElement) -> [AXUIElement] {

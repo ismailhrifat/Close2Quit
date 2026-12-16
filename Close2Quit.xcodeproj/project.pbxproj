@@ -10,6 +10,7 @@
 		AA0000000000000000000101 /* Close2QuitApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000201 /* Close2QuitApp.swift */; };
 		AA0000000000000000000102 /* AppController.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000202 /* AppController.swift */; };
 		AA0000000000000000000103 /* AppSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000203 /* AppSettings.swift */; };
+		AA0000000000000000000199 /* SpaceInspector.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000299 /* SpaceInspector.swift */; };
 		AA0000000000000000000104 /* AppServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000204 /* AppServices.swift */; };
 		AA0000000000000000000105 /* AccessibilityMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000205 /* AccessibilityMonitor.swift */; };
 		AA0000000000000000000106 /* DashboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000206 /* DashboardView.swift */; };
@@ -21,6 +22,7 @@
 		AA0000000000000000000201 /* Close2QuitApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Close2QuitApp.swift; sourceTree = "<group>"; };
 		AA0000000000000000000202 /* AppController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppController.swift; sourceTree = "<group>"; };
 		AA0000000000000000000203 /* AppSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSettings.swift; sourceTree = "<group>"; };
+		AA0000000000000000000299 /* SpaceInspector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpaceInspector.swift; sourceTree = "<group>"; };
 		AA0000000000000000000204 /* AppServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppServices.swift; sourceTree = "<group>"; };
 			AA0000000000000000000205 /* AccessibilityMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccessibilityMonitor.swift; sourceTree = "<group>"; };
 			AA0000000000000000000206 /* DashboardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardView.swift; sourceTree = "<group>"; };
@@ -70,6 +72,7 @@
 				AA0000000000000000000201 /* Close2QuitApp.swift */,
 				AA0000000000000000000202 /* AppController.swift */,
 				AA0000000000000000000203 /* AppSettings.swift */,
+				AA0000000000000000000299 /* SpaceInspector.swift */,
 				AA0000000000000000000204 /* AppServices.swift */,
 				AA0000000000000000000205 /* AccessibilityMonitor.swift */,
 				AA0000000000000000000206 /* DashboardView.swift */,
@@ -163,6 +166,7 @@
 				AA0000000000000000000102 /* AppController.swift in Sources */,
 				AA0000000000000000000105 /* AccessibilityMonitor.swift in Sources */,
 				AA0000000000000000000103 /* AppSettings.swift in Sources */,
+				AA0000000000000000000199 /* SpaceInspector.swift in Sources */,
 				AA0000000000000000000104 /* AppServices.swift in Sources */,
 				AA0000000000000000000101 /* Close2QuitApp.swift in Sources */,
 				AA0000000000000000000106 /* DashboardView.swift in Sources */,
